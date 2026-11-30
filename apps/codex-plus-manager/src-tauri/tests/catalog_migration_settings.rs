@@ -22,7 +22,7 @@ fn load_settings_survives_failed_catalog_migration() {
     };
     SettingsStore::default().save(&settings).unwrap();
 
-    let result = load_settings(None);
+    let result = load_settings();
 
     codex_plus_core::diagnostic_log::set_diagnostic_log_path_for_tests(None);
     assert_eq!(result.status, "ok");
@@ -33,4 +33,10 @@ fn load_settings_survives_failed_catalog_migration() {
             .unwrap()
             .contains("manager.model_catalog_migration_failed")
     );
+}
+
+/// 测试不许碰用户的真实目录：main 之前进家目录沙箱（见 `codex_plus_core::test_sandbox`）。
+#[ctor::ctor]
+fn enter_test_sandbox() {
+    codex_plus_core::test_sandbox::enter();
 }

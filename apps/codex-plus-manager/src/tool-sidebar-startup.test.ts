@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { it } from "node:test";
+import { readAppSource } from "./app-source.test-helper.ts";
 
-it("启动不请求广告，侧栏工具列表仍能加载", async () => {
-  const source = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+it("启动时加载侧栏工具与设置，再释放隐藏窗口", async () => {
+  const source = readAppSource();
   const effect = source.slice(source.indexOf("    void refreshTools(true);"));
   const startup = effect.slice(0, effect.indexOf("  }, []);"));
   const events: string[] = [];
@@ -16,20 +16,25 @@ it("启动不请求广告，侧栏工具列表仍能加载", async () => {
     setRoute: noOp,
     checkUpdate: noOp,
     refreshOverview: noOp,
-    refreshAds: async () => { events.push("ads"); },
-    refreshSettings: noOp,
-    refreshRelay: noOp,
+    refreshSettings: async () => { events.push("settings"); return null; },
+    setupChecking: false,
+    resolveSetupAutoOpen: async () => false,
+    markSetupSeen: noOp,
+    setSetupOpen: noOp,
+    setWizardOpen: noOp,
+    setSetupChecking: noOp,
+    setSettingsFocus: noOp,
     refreshEnvConflicts: noOp,
     refreshProviderSyncTargets: noOp,
     refreshPendingProviderImport: noOp,
     refreshPendingDreamSkinCommunity: noOp,
-    releaseMainWindowWhenHidden: () => {},
+    releaseMainWindowWhenHidden: () => { events.push("release"); },
   };
   // 仅去掉 TS 泛型，让实际启动 effect 在受控异步依赖中运行。
   new Function(...Object.keys(dependencies), startup.replace(/call<StartupResult>/g, "call"))(
     ...Object.values(dependencies),
   );
   await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(!events.includes("ads"), "启动不应再请求广告");
-  assert.ok(events.includes("tools"), "侧栏工具列表应正常加载");
+  for (const step of ["tools", "settings", "release"]) assert.ok(events.includes(step), step);
+  assert.ok(events.indexOf("settings") < events.indexOf("release"));
 });
