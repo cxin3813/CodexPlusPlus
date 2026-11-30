@@ -262,6 +262,10 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: cargo test --locked -p codex-plus-manager --test catalog_migration_settings
 
+      - name: Check Codex and Claude takeover decisions
+        if: github.event_name == 'workflow_dispatch'
+        run: cargo test --locked -p codex-plus-core --lib auto_takeover::
+
       - name: Build universal macOS DMG
         if: github.event_name == 'workflow_dispatch'
         run: |

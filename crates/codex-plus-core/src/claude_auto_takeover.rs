@@ -688,6 +688,7 @@ mod tests {
             session: session_for(probe),
             app: probe.app.clone(),
             cdp_ready: probe.attached,
+            cdp_probe_inconclusive: false,
             actual_port: 0,
             multi_instance_running: probe.other_instance,
             takeover_in_progress: false,

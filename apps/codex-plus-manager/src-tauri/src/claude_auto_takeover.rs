@@ -460,6 +460,7 @@ fn collect_inputs(manual: bool) -> ClaudeTakeoverInputs {
             session: core::session_for(&probe),
             app: probe.app.clone(),
             cdp_ready: probe.attached,
+            cdp_probe_inconclusive: false, // Claude 用进程状态判定接管，不探测 Codex 的 CDP。
             actual_port: 0,
             multi_instance_running: probe.other_instance,
             takeover_in_progress: IN_PROGRESS.load(Ordering::Acquire),
