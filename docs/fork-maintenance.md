@@ -90,6 +90,14 @@
 - 上一版正式 app：`dist/upgrade-v2.7.1/app-before-formal/Codex++.app`；正式状态备份 `state-before-formal/`，开发实例另有独立备份，排除更新下载缓存和运行期 socket。
 - 恢复标签 `local/pre-update-v2.7.1-20261117` 指向升级前 main；交付标签 `local/v2.7.1-no-promotions-verified-20261117`。未逐项实测官方 Codex 中的用量读数、新任务面板或远程聊天助手。
 
+### 2026-11-30 升级 v2.9.0
+
+- 合并上游正式标签 v2.9.0。保留去推广和 Codex 自动接管的 CDP 不确定状态保护；额外移除新版供应商目录的赞助商预设。Claude 接管仍用原来的进程探测，不套用 Codex 的 CDP 判据。
+- 上游已移除「只用增强功能」选择器，旧切换补丁随其退役。正式状态继续使用 `~/.codex-session-delete/`，既有供应商切换仍关闭；没有从开发目录迁入设置，也没有改写原版 Codex 的配置和登录文件。
+- 可安装源码 `41932056`。前端 2598 项通过、1 项跳过，TypeScript 检查通过；[macOS Actions](https://github.com/cxin3813/CodexPlusPlus/actions/runs/46335863590) 通过设置集成与 Codex／Claude 接管回归，生成 Apple Silicon／Intel 通用 DMG。未在本机编译 Rust。
+- DMG 与正式包通过签名校验；固定开发包用独立验收状态启动通过。正式版 `/Applications/Codex++.app` 已启动，包版本和后端均为 2.9.0，后端返回 `ok`。实际注入界面及用量读数未逐项验收。
+- 回退源码标签 `local/pre-update-v2.9.0-20261130`，验收源码标签 `local/v2.9.0-no-promotions-verified-20261130`。旧正式包与状态备份、通用 DMG 位于 `dist/upgrade-v2.9.0/`；备份排除更新下载缓存和运行期 socket。
+
 ## 当前补丁与已退役补丁
 
 ### 用量：采用官方实现
