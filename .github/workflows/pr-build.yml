@@ -256,6 +256,16 @@ jobs:
           shared-key: macos
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Check sherpa-onnx prebuilt cache
+        shell: bash
+        # 缓存可能只保留 lib 目录；同时失效 build-script 输出，确保测试与双架构构建前重新解压。
+        run: |
+          node --test scripts/tests/prepare-sherpa-cache.test.cjs
+          node scripts/prepare-sherpa-cache.mjs
+          cargo clean --package sherpa-onnx-sys
+          cargo clean --package sherpa-onnx-sys --release --target x86_64-apple-darwin
+          cargo clean --package sherpa-onnx-sys --release --target aarch64-apple-darwin
+
       - name: Install frontend dependencies
         working-directory: apps/codex-plus-manager
         run: npm ci
