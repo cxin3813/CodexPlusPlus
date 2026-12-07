@@ -1852,7 +1852,7 @@ return codexPlusNavEntryReusable(node);`)({ __codexPlusBackendGeneration: latest
   it("renders 我发布的 and only deletes a repo after its name is typed back", async () => {
     const runtime = extensionRuntime(await readFile(rendererPath, "utf8"), { sources: true });
     runtime.responses["/extension-market/published:mine"] = { account: "me", entries: [
-      { repo: "me/codexpp-a", url: "https://github.com/me/codexpp-a", description: "A", stars: 2, pushedAt: "2026-10-01T00:00:00Z", visibility: "PUBLIC", archived: false, listed: true, id: "a", version: "1.0.0" },
+      { repo: "me/codexpp-a", url: "https://github.com/me/codexpp-a", name: "用量簿 <Usage Ledger>", description: "A", stars: 2, pushedAt: "2026-10-01T00:00:00Z", visibility: "PUBLIC", archived: false, listed: true, id: "a", version: "1.0.0" },
       { repo: "me/codexpp-b", url: "https://github.com/me/codexpp-b", description: "B", stars: 0, pushedAt: "", visibility: "PRIVATE", archived: true, listed: false, id: null, version: null },
     ] };
     runtime.load("mine");
@@ -1866,7 +1866,12 @@ return codexPlusNavEntryReusable(node);`)({ __codexPlusBackendGeneration: latest
     assert.match(html, />已归档</);
     assert.match(html, /data-codex-published-action="unlist" data-codex-published-repo="me\/codexpp-a"/);
     assert.match(html, /data-codex-published-action="relist" data-codex-published-repo="me\/codexpp-b"/);
+    assert.match(html, /codex-plus-extension-card-title">用量簿 &lt;Usage Ledger&gt;</);
     assert.match(html, /codex-plus-extension-card-title">codexpp-b</, "falls back to the repo name without a local id");
+    runtime.configure([], [], { filter: "mine", query: "用量簿" });
+    assert.match(runtime.overview(), /codex-plus-extension-card-title">用量簿/);
+    assert.doesNotMatch(runtime.overview(), /codex-plus-extension-card-title">codexpp-b</);
+    runtime.configure([], [], { filter: "mine" });
 
     runtime.answer({ value: "delete", text: "me/codexpp-x" });
     runtime.click(fakeTarget({ "data-codex-published-action": "deleteRepo", "data-codex-published-repo": "me/codexpp-a" }));
@@ -3148,6 +3153,8 @@ describe("拓展接口层", () => {
       assert.ok(!routes.includes(forbidden), `${forbidden} 不应默认开放给拓展`);
     }
     assert.ok(routes.includes("/usage/history"), "只读用量历史应开放给拓展");
+    assert.ok(routes.includes("/usage/executions"), "工具分类元数据应开放给拓展");
+    assert.ok(!routes.includes("/usage/execution-detail"), "工具原文须独立授权，不能随元数据开放");
     assert.ok(routes.includes("/usage/archive"), "固定 schema 的独立消费者封存应开放给拓展");
     assert.ok(routes.includes("/diagnostics/log"), "诊断上报应保持开放");
     assert.ok(routes.includes("/cdp/targets"), "CDP 页面列表应开放给拓展");
@@ -3171,10 +3178,11 @@ describe("拓展接口层", () => {
     const routeType = declarations.match(/type CodexPlusExtensionRoute\s*=([\s\S]*?);/);
     assert.ok(routeType, "找不到公开路由类型");
     const declared = Array.from(routeType[1].matchAll(/"([^"]+)"/g), ([, route]) => route);
-    for (const route of ["/usage/history", "/usage/archive"]) {
+    for (const route of ["/usage/history", "/usage/archive", "/usage/executions"]) {
       assert.ok(routes.includes(route), `${route} 未开放`);
       assert.ok(declared.includes(route), `${route} 缺少公开类型`);
     }
+    assert.ok(!declared.includes("/usage/execution-detail"), "未开放的原文接口不应声明为公开类型");
   });
 
   it("接口对象在 IIFE 收尾前挂载", async () => {
@@ -4085,7 +4093,7 @@ describe("拓展运行时内核", () => {
     };
     const api = new Function(
       "window", "runCodexPlusExtensionCallback", "codexPlusMarkExtensionFailure", "codexPlusCurrentExtensionScriptKey",
-      "codexPlusRegisterExtensionItem", "codexPlusRegisterExtensionPage", "codexPlusRegisterExtensionSidePanel", "codexPlusRegisterExtensionSlot", "codexPlusRegistry", "codexPlusExtensionCall", "showToast", "localStorage", "document",
+      "codexPlusRegisterExtensionItem", "codexPlusRegisterExtensionPage", "codexPlusRegisterExtensionSidePanel", "codexPlusRegisterExtensionSlot", "codexPlusRegistry", "codexPlusExtensionCall", "showToast", "localStorage", "document", "codexSessionContextService",
       `${source}\nreturn { create: codexPlusCreateExtension, waterfall: codexPlusRunWaterfall, emit: codexPlusEmitExtensionEvent, instances: codexPlusExtensionInstances, bridge: installCodexExtensionEventBridge, requestMiddleware: codexPlusApplyExtensionRequestMiddleware, services: codexPlusServices, installBuiltins: installCodexPlusBuiltinServices, sessionItem: codexPlusSessionItem, sessionsCall: codexPlusSessionsCall };`,
     )(
       window,
@@ -4118,6 +4126,7 @@ describe("拓展运行时内核", () => {
       (message: string) => toasts.push(message),
       localStorage,
       { documentElement: { lang: "en-US" } },
+      () => ({}),
     ) as { create: (...args: any[]) => any; waterfall: (name: string, value: unknown) => any; emit: (event: string, args: unknown[]) => void; instances: Set<unknown>;
       bridge: (dispatcher: unknown) => boolean; requestMiddleware: (method: string, params: unknown) => any;
       services: Map<string, { value: unknown; owner: string }>; installBuiltins: () => void;

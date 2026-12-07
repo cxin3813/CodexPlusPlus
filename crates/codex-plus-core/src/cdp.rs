@@ -47,7 +47,11 @@ impl CdpBrowserIdentity {
 
 /// Returns whether the requested loopback port exposes a CDP target list.
 pub fn endpoint_available(debug_port: u16) -> bool {
-    probe_endpoint_state(debug_port) == EndpointState::Ready
+    endpoint_available_with_timeout(debug_port, CDP_PROBE_TIMEOUT)
+}
+
+pub fn endpoint_available_with_timeout(debug_port: u16, timeout: Duration) -> bool {
+    probe_endpoint_state_with_timeout(debug_port, timeout) == EndpointState::Ready
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,12 +63,16 @@ pub enum EndpointState {
 
 /// 超限、无响应、响应不可解析都不能证明没开调试端口，禁止据此退出应用。
 pub fn probe_endpoint_state(debug_port: u16) -> EndpointState {
+    probe_endpoint_state_with_timeout(debug_port, CDP_PROBE_TIMEOUT)
+}
+
+pub fn probe_endpoint_state_with_timeout(debug_port: u16, timeout: Duration) -> EndpointState {
     let mut state = EndpointState::Unavailable;
     for address in [
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), debug_port),
         SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), debug_port),
     ] {
-        match probe_endpoint(address, debug_port) {
+        match probe_endpoint(address, debug_port, timeout) {
             EndpointState::Ready => return EndpointState::Ready,
             EndpointState::Inconclusive => state = EndpointState::Inconclusive,
             EndpointState::Unavailable => {}
@@ -73,16 +81,16 @@ pub fn probe_endpoint_state(debug_port: u16) -> EndpointState {
     state
 }
 
-fn probe_endpoint(address: SocketAddr, debug_port: u16) -> EndpointState {
-    let mut stream = match TcpStream::connect_timeout(&address, CDP_PROBE_TIMEOUT) {
+fn probe_endpoint(address: SocketAddr, debug_port: u16, timeout: Duration) -> EndpointState {
+    let mut stream = match TcpStream::connect_timeout(&address, timeout) {
         Ok(stream) => stream,
         Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
             return EndpointState::Unavailable;
         }
         Err(_) => return EndpointState::Inconclusive,
     };
-    let _ = stream.set_read_timeout(Some(CDP_PROBE_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(CDP_PROBE_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
     let request =
         format!("GET /json HTTP/1.1\r\nHost: 127.0.0.1:{debug_port}\r\nConnection: close\r\n\r\n");
     if stream.write_all(request.as_bytes()).is_err() {
@@ -96,6 +104,9 @@ fn probe_endpoint(address: SocketAddr, debug_port: u16) -> EndpointState {
             Ok(0) => break,
             Ok(read) => {
                 response.extend_from_slice(&chunk[..read]);
+                if response_contains_codex_target(&response, debug_port) {
+                    return EndpointState::Ready;
+                }
             }
             Err(error)
                 if matches!(

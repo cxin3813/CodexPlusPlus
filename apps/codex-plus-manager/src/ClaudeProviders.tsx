@@ -11,16 +11,17 @@ import { Menu, MenuItem, MenuSeparator } from "./ManagementPages";
 import { TopbarActions } from "./TopbarActions";
 import { ProviderAdder } from "./GatewayProviders";
 import { publishGatewayPayload, useGatewayPayload } from "./gateway-store";
-import { Avatar, Switch, makeRun, type Notify, type Run } from "./gateway-ui";
+import { Avatar, MemberStatusLabel, Switch, makeRun, type Notify, type Run } from "./gateway-ui";
+import { ProviderRowReadings, providerRowSubtitle } from "./ProviderRowReadings";
+import { enabledProvidersFirst, poolProviderOn } from "./codex-unified-providers";
 import {
   agentModels,
   bindingFromDraft,
   draftFromBinding,
   groupModelId,
   maskAccountName,
+  memberStatus,
   pendingImports,
-  presetHost,
-  protocolLabel,
   providerEnabled,
   validateDraft,
   type GatewayAgentId,
@@ -29,8 +30,10 @@ import {
 } from "./gateway-model";
 import { t, tf } from "./i18n";
 import { entriesForPage } from "./provider-owner";
+import { reorderProviderSlots } from "./provider-pool-layout";
+import { SortableRows, type SortableRowProps } from "./SortableRows";
 import { OwnerBadge, useShowOtherAgents } from "./ProviderOwner";
-import { credentialMenuLabel, credentialSummary, hasCredentialSettings } from "./ProviderCredentials";
+import { credentialMenuLabel, hasCredentialSettings } from "./ProviderCredentials";
 import { ProviderCredentialsHost } from "./ProviderCredentialsHost";
 
 const PoolProviderEditHost = lazy(() => import("./CodexPoolEditHost").then((module) => ({ default: module.PoolProviderEditHost })));
@@ -246,12 +249,24 @@ export function ClaudeProviders({
     );
   };
 
-  const primaryPool = mode === "direct" ? pool.filter(directCapable) : pool;
+  const primaryPool = mode === "direct"
+    ? enabledProvidersFirst(pool.filter(directCapable), (entry) => entry.id === directPoolId)
+    // 聚合可拖动排序，顺序就是本地服务尝试的顺序，不按启用状态重排。
+    : pool;
   const foldedPool = mode === "direct" ? pool.filter((entry) => !directCapable(entry)) : [];
 
-  const renderProviderRow = (entry: GatewayPoolEntry, folded: boolean) => {
+  // 聚合时可以拖动排序：只换列出来的这几家所在的位置，隐藏的其他 Agent 供应商不动。
+  const reorderPool = (ids: string[]) => {
+    const all = allPool.map((entry) => entry.id);
+    const next = reorderProviderSlots(all, ids);
+    if (next.join("\n") === all.join("\n")) return;
+    return run("reorder", "reorder_gateway_providers", { ids: next }, t("调整顺序"), true);
+  };
+
+  const renderProviderRow = (entry: GatewayPoolEntry, folded: boolean, sortProps?: SortableRowProps) => {
     const enabled = providerEnabled(entry);
-    const on = enabled && !exclude.includes(entry.id);
+    const on = poolProviderOn(entry, exclude);
+    const status = enabled ? memberStatus(payload, entry.id) : null;
     const codeDirect = isCode && codeMode === "direct" && directPoolId === entry.id;
     const linkedCodexId = entry.linkedCodexRelay ?? null;
     const poolEditKind = !entry.account || entry.account === "chatgpt" ? "edit" : "models";
@@ -270,6 +285,9 @@ export function ClaudeProviders({
       toggle(entry.id, !on);
     };
 
+    const hasHealthIssue = (payload?.health.keys ?? []).some((key) => key.relayId === entry.id && key.state !== "ok")
+      || (payload?.health.providers ?? []).some((item) => item.relayId === entry.id && item.breakerOpen);
+
     return (
       <CxRow
         badges={(
@@ -277,15 +295,28 @@ export function ClaudeProviders({
             {!enabled ? <CxBadge>{t("已停用")}</CxBadge> : null}
             {folded ? <CxBadge>{t("仅聚合")}</CxBadge> : null}
             <OwnerBadge entry={entry} page="claude" />
+            {status && (status.state !== "idle" || status.text.includes("冷却中") || status.text.includes("已停用")) ? <CxBadge tone={status.state === "busy" ? "ok" : "warn"}><MemberStatusLabel status={status} /></CxBadge> : null}
           </>
         )}
-        detail={[protocolLabel(entry.protocol), presetHost(entry.baseUrl), tf("{0} 个模型", [entry.models.length]), credentialSummary(entry, payload)].filter(Boolean).join(" · ")}
+        detail={<>{providerRowSubtitle(entry, payload)}<ProviderRowReadings entry={entry} /></>}
         icon={<Avatar baseUrl={entry.baseUrl} name={entry.name} size="sm" />}
         key={entry.id}
         muted={muted}
         onClick={onRowClick}
         title={maskAccountName(entry.name)}
+        {...sortProps}
       >
+        {hasHealthIssue ? (
+          <button
+            className="cx-secondary"
+            disabled={busy !== null}
+            onClick={() => void run(`reset:${entry.id}`, "reset_gateway_key_health", { relayId: entry.id }, t("重置 Key 状态"), true)}
+            title={t("重置 Key 状态")}
+            type="button"
+          >
+            {t("重置")}
+          </button>
+        ) : null}
         {folded ? null : mode === "direct" ? (
           codeDirect ? (
             <CxBadge tone="ok">{t("使用中")}</CxBadge>
@@ -317,6 +348,11 @@ export function ClaudeProviders({
               {hasCredentialSettings(entry) ? (
                 <MenuItem onClick={() => { setCredentialsUsed(true); setCredentialsId(entry.id); }}>{credentialMenuLabel(entry)}</MenuItem>
               ) : null}
+              {hasHealthIssue ? (
+                <MenuItem onClick={() => void run(`reset:${entry.id}`, "reset_gateway_key_health", { relayId: entry.id }, t("重置 Key 状态"), true)}>
+                  {t("重置 Key 状态")}
+                </MenuItem>
+              ) : null}
               <MenuItem
                 disabled={!enabled}
                 onClick={() => openPoolDialog({ kind: "test", id: entry.id })}
@@ -338,6 +374,11 @@ export function ClaudeProviders({
               </MenuItem>
               {hasCredentialSettings(entry) ? (
                 <MenuItem onClick={() => { setCredentialsUsed(true); setCredentialsId(entry.id); }}>{credentialMenuLabel(entry)}</MenuItem>
+              ) : null}
+              {hasHealthIssue ? (
+                <MenuItem onClick={() => void run(`reset:${entry.id}`, "reset_gateway_key_health", { relayId: entry.id }, t("重置 Key 状态"), true)}>
+                  {t("重置 Key 状态")}
+                </MenuItem>
               ) : null}
               <MenuItem
                 disabled={!enabled}
@@ -429,6 +470,14 @@ export function ClaudeProviders({
               >
                 <button className="cx-secondary" onClick={() => setAdding("catalog")} type="button"><Plus />{t("添加供应商")}</button>
               </CxEmpty>
+            ) : mode === "aggregate" ? (
+              <SortableRows
+                getId={(entry) => entry.id}
+                items={primaryPool}
+                onReorder={reorderPool}
+                renderRow={(entry, props) => renderProviderRow(entry, false, props)}
+                title={t("拖动排序：同一个模型有多家时按这个顺序尝试")}
+              />
             ) : (
               primaryPool.map((entry) => renderProviderRow(entry, false))
             )}
