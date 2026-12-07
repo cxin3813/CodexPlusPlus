@@ -98,6 +98,13 @@
 - DMG 与正式包通过签名校验；固定开发包用独立验收状态启动通过。正式版 `/Applications/Codex++.app` 已启动，包版本和后端均为 2.9.0，后端返回 `ok`。实际注入界面及用量读数未逐项验收。
 - 回退源码标签 `local/pre-update-v2.9.0-20261130`，验收源码标签 `local/v2.9.0-no-promotions-verified-20261130`。旧正式包与状态备份、通用 DMG 位于 `dist/upgrade-v2.9.0/`；备份排除更新下载缓存和运行期 socket。
 
+### 2026-12-07 升级 v2.9.7
+
+- 合并上游正式标签 v2.9.7（合并提交 `e11d134e`），保留去推广和 Codex 自动接管的 CDP 不确定状态保护，并与上游新增的 `endpoint_available_with_timeout` 后台恢复探测接口合并兼容；`pr-build.yml` 保留上游 Windows x64/arm64 矩阵及新增的 `linux-pacman` 作业，同时保持 `macos_only` 过滤，并在 `macos-dmg` 作业补上 `sherpa-onnx` 预构建缓存清理（`2906fd35`）与 `cdp::endpoint_tests::` 回归。
+- 可安装源码 `2906fd35`。本地前端单测 2657 项通过、2 项跳过，Native Fast 27 项通过，TypeScript 检查与 Vite 构建通过；[macOS Actions](https://github.com/cxin3813/CodexPlusPlus/actions/runs/47730876808) 通过设置集成、Codex／Claude 接管与 CDP 端点探测回归，生成 Apple Silicon／Intel 通用 DMG。未在本机编译 Rust。
+- DMG、正式包 `/Applications/Codex++.app` 及同步更新二进制的固定开发包 `dist/local-build/Codex++.app` 均通过签名校验。正式版 `/Applications/Codex++.app` 已启动（无测试环境覆盖，继续使用 `~/.codex-session-delete/`），包版本和运行版本均为 2.9.7，常驻 helper `127.0.0.1:57321` `/backend/status` 正常返回；原版 Codex 的 `config.toml` 和 `auth.json` 与升级前逐字节一致。实际注入界面及用量读数未逐项验收。
+- 回退源码标签 `local/pre-update-v2.9.7-20261207`，验收源码标签 `local/v2.9.7-no-promotions-verified-20261207`。旧正式包、正式状态、开发包二进制、Codex 配置备份及通用 DMG 位于 `dist/upgrade-v2.9.7/`；备份排除更新下载缓存和运行期 socket。
+
 ## 当前补丁与已退役补丁
 
 ### 用量：采用官方实现
