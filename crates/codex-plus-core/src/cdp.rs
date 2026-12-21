@@ -775,9 +775,9 @@ mod endpoint_tests {
                 }
             }
         });
-        let ready = probe_endpoint(address, port, Instant::now() + Duration::from_millis(100));
+        let state = probe_endpoint(address, port, Instant::now() + Duration::from_millis(100));
         server.join().unwrap();
-        assert!(!ready);
+        assert_eq!(state, EndpointState::Inconclusive);
     }
 
     #[test]
