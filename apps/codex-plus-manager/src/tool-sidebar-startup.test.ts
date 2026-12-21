@@ -29,6 +29,7 @@ it("启动时加载侧栏工具与设置，再释放隐藏窗口", async () => {
     refreshPendingProviderImport: noOp,
     refreshPendingDreamSkinCommunity: noOp,
     refreshPendingExtensionInstall: noOp,
+    refreshPendingResourceImport: noOp,
     releaseMainWindowWhenHidden: () => { events.push("release"); },
   };
   // 仅去掉 TS 泛型，让实际启动 effect 在受控异步依赖中运行。
