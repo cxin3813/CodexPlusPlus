@@ -112,6 +112,13 @@
 - DMG、正式包 `/Applications/Codex++.app` 及同步更新二进制的固定开发包 `dist/local-build/Codex++.app` 均通过签名校验。正式版 `/Applications/Codex++.app` 已启动（无测试环境覆盖，继续使用 `~/.codex-session-delete/`），包版本和运行版本均为 2.9.11，常驻 helper `127.0.0.1:57321` `/backend/status` 返回 `ok`，CDP 桥接已就绪；原版 Codex 的 `config.toml` 和 `auth.json` 与升级前逐字节一致。实际注入界面及用量读数未逐项验收。
 - 回退源码标签 `local/pre-update-v2.9.11-20261212`，验收源码标签 `local/v2.9.11-no-promotions-verified-20261212`。旧正式包、正式状态、开发包二进制、Codex 配置备份及通用 DMG 位于 `dist/upgrade-v2.9.11/`；备份排除更新下载缓存和运行期 socket。
 
+### 2026-12-21 升级 v2.9.13
+
+- 标准三方合并上游最新正式稳定版 v2.9.13（`fbae25c00`，合并提交 `df0901839`；另有预发布版 `v2.9.14-beta.2` 未选用）。完整保留应用内去推广、Codex CDP 三态/4 MiB 保护与 `pr-build.yml` macOS 构建定制；与上游 `cdp.rs` 共用 deadline 预算、`launcher.rs` compat 参数校验、`codexPlusNavEntrySpecs` 统一侧栏入口及原生路由历史兼容合并，同步修正 `cdp.rs` 分段超时单测的三态断言（`a2a1e18f5`）并重新生成 `01-i18n-en.generated.js` 与组装 `renderer-inject.js`。
+- 可安装源码 `a2a1e18f5`。本地前端单测 2922 项通过、2 项跳过，Native Fast 33 项通过，TypeScript 检查与 Vite 构建通过；[macOS Actions](https://github.com/cxin3813/CodexPlusPlus/actions/runs/50704394267) 通过设置集成、Codex／Claude 接管与 CDP 端点探测回归，生成 Apple Silicon／Intel 通用 DMG。未在本机编译 Rust。
+- DMG、正式包 `/Applications/Codex++.app` 及同步更新二进制的固定开发包 `dist/local-build/Codex++.app` 均通过签名校验。正式版 `/Applications/Codex++.app` 已启动（无测试环境覆盖，继续使用 `~/.codex-session-delete/`），包版本和运行版本均为 2.9.13，常驻 helper `127.0.0.1:57321` `/backend/status` 返回 `ok`，CDP 桥接已就绪；原版 Codex 的 `config.toml` 和 `auth.json` 与升级前逐字节一致。实际注入界面及用量读数未逐项验收。
+- 回退源码标签 `local/pre-update-v2.9.13-20261221`，验收源码标签 `local/v2.9.13-no-promotions-verified-20261221`。旧正式包、正式状态、开发包二进制、Codex 配置备份及通用 DMG 位于 `dist/upgrade-v2.9.13/`；备份排除更新下载缓存和运行期 socket。
+
 ## 当前补丁与已退役补丁
 
 ### 用量：采用官方实现
