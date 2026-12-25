@@ -119,6 +119,17 @@
 - DMG、正式包 `/Applications/Codex++.app` 及同步更新二进制的固定开发包 `dist/local-build/Codex++.app` 均通过签名校验。正式版 `/Applications/Codex++.app` 已启动（无测试环境覆盖，继续使用 `~/.codex-session-delete/`），包版本和运行版本均为 2.9.13，常驻 helper `127.0.0.1:57321` `/backend/status` 返回 `ok`，CDP 桥接已就绪；原版 Codex 的 `config.toml` 和 `auth.json` 与升级前逐字节一致。实际注入界面及用量读数未逐项验收。
 - 回退源码标签 `local/pre-update-v2.9.13-20261221`，验收源码标签 `local/v2.9.13-no-promotions-verified-20261221`。旧正式包、正式状态、开发包二进制、Codex 配置备份及通用 DMG 位于 `dist/upgrade-v2.9.13/`；备份排除更新下载缓存和运行期 socket。
 
+### 2026-12-25 升级 v2.9.19
+
+- 标准三方合并上游最新正式稳定版 v2.9.19（`0f04f14ea`，合并提交 `9727cb3fd`；另有预发布版 `v2.9.20-beta.6` 未选用）。完整保留应用内去推广（含移除默认主题 `promoTitle`/`promoSub`/`promoUrl`）、Codex CDP 三态/4 MiB 保护（并与上游 `#3788` `session_owned`、`wait_for_existing_app_target` 重试逻辑整合，同步对齐 `auto_takeover` 单测 `ce0cca122`），以及 `pr-build.yml` macOS 构建定制（新增可选 `macos_runner` 输入 `37651e207` 以在 `macos-15` 队列受限时手动切换 runner）。重新生成简繁英注入翻译（`01-i18n-en.generated.js`、`01-i18n-tw.generated.js`）并重新组装 68 个分片的 `renderer-inject.js`。
+- 一并修复 Codex 会话诊断的侧栏标题遮罩异常（偶发 `--codex-session-title-max-width: 24px` / `--codex-session-title-mask: 136px`）与右侧操作按钮重叠问题（`assets/inject/renderer-inject/80-session-share.js`、`90-action-groups.js`、`apps/codex-plus-manager/src/session-action-layout.test.ts`）：
+  - `syncActionGroupLayouts` 跳过隐藏或未完成布局的行/按钮组（`rowRect.width < 48 || rowRect.height < 12 || groupRect.width <= 0 || groupRect.height <= 0`）及异常终测结果，清除残留错误变量且不再错误锁定 `codexActionLayoutStable = "true"`，待行恢复可见后自动自愈。
+  - `nativeActionButtonsFromRow` 限定仅识别行右半区紧凑按钮，防止标题含「置顶 / archive / pin / 归档」字样时被误判。
+  - 交互时（`pointerenter` / `focusin` 下一帧）与侧栏容器 `ResizeObserver` 监测到行宽或右侧原生按钮占用宽度变化时自动重测布局，消除原生置顶/归档按钮动态挂载造成的重叠。
+- 可安装源码 `ce0cca122`。本地全量前端单测（含新增 `session-action-layout.test.ts` 回归与 `claude-page-injection.test.ts` 回环用例）、Native Fast 回归、浏览器检查器 bundle 校验、TypeScript 检查与 Vite 生产构建均通过；[macOS Actions](https://github.com/cxin3813/CodexPlusPlus/actions/runs/51721186092) 通过设置集成、Codex／Claude 接管与 CDP 端点探测回归，生成 Apple Silicon／Intel 通用 DMG。未在本机编译 Rust。
+- DMG 与正式包 `/Applications/Codex++.app` 均通过 `codesign --verify --deep --strict`、双架构（`x86_64 arm64`）与无 `LSEnvironment` 校验。正式版 `/Applications/Codex++.app` 已启动（PID `72929`，继续使用 `~/.codex-session-delete/`），包版本和运行版本均为 `2.9.19`，常驻 helper `127.0.0.1:57321` `/backend/status` 返回 `ok`；原版 Codex 的 `config.toml` 和 `auth.json` 与升级前 SHA-256 逐字节一致。实际注入界面及用量读数留待用户在应用内复核。
+- 回退源码标签 `local/pre-update-v2.9.19-20261225`，验收源码标签 `local/v2.9.19-no-promotions-verified-20261225`（指向可安装源码 `ce0cca122`）。旧正式包、正式状态、Codex 配置备份及通用 DMG 位于 `dist/upgrade-v2.9.19/`；备份排除更新下载缓存和运行期 socket。
+
 ## 当前补丁与已退役补丁
 
 ### 用量：采用官方实现
