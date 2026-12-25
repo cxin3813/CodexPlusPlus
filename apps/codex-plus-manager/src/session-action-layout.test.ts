@@ -216,14 +216,13 @@ it("batches session row layout in refreshExtensionSessionRows without invalidati
     installSessionMoreMenuAutoClose: () => {},
     installActionButtonEvents: () => {},
     runCodexPlusExtensionCallback: (_k: string, _p: string, fn: () => void) => fn(),
-    refreshActionButton: () => {},
     stopActionButtonEvent: () => {},
     releaseDeleteFocus: () => {},
     hideActionButtonTooltip: () => {},
     toggleSessionMoreMenu: () => {},
     positionSessionMoreMenu: () => {},
     updateSessionMoreMenuDirection: () => {},
-    setTimeout: () => 0,
+    setTimeout: () => assert.fail("do not clone every installed action on a separate timer (#3858)"),
   };
 
   const fnCode = [
@@ -307,4 +306,170 @@ it("batches session row layout in refreshExtensionSessionRows without invalidati
   assert.deepEqual(batchSizes, [], "全部行操作撤销后不应再触发布局测量");
   assert.equal(reads, 0, "全部行操作撤销后不应读取几何尺寸");
   assert.ok(rows.every((row) => row.querySelector(".codex-session-actions") === null));
+});
+
+it("avoids locking 24px title clamp on unlaid-out rows and re-measures when native buttons appear on hover", () => {
+  type Rect = { left: number; right: number; width: number; height: number };
+  type MockEl = {
+    tagName: string;
+    className: string;
+    dataset: Record<string, string>;
+    attrs: Record<string, string>;
+    children: MockEl[];
+    parentElement: MockEl | null;
+    textContent: string;
+    offsetWidth: number;
+    isConnected: boolean;
+    rect: Rect;
+    listeners: Record<string, Array<() => void>>;
+    style: {
+      values: Record<string, string>;
+      setProperty(name: string, value: string): void;
+      removeProperty(name: string): void;
+      getPropertyValue(name: string): string;
+    };
+    setAttribute(name: string, value: string): void;
+    getAttribute(name: string): string | null;
+    closest(selector: string): MockEl | null;
+    querySelector(selector: string): MockEl | null;
+    querySelectorAll(selector: string): MockEl[];
+    addEventListener(name: string, handler: () => void): void;
+    getBoundingClientRect(): Rect;
+  };
+
+  const matches = (node: MockEl, selector: string): boolean => selector.split(",").map((s) => s.trim()).some((part) => {
+    if (part.startsWith(".")) return node.className.split(/\s+/).includes(part.slice(1));
+    if (part === "button") return node.tagName === "BUTTON";
+    if (part === "a") return node.tagName === "A";
+    if (part === '[role="button"]') return node.attrs.role === "button";
+    return false;
+  });
+
+  const makeEl = (tagName: string, className: string, rect: Rect): MockEl => {
+    const values: Record<string, string> = {};
+    return {
+      tagName: tagName.toUpperCase(),
+      className,
+      dataset: {},
+      attrs: {},
+      children: [],
+      parentElement: null,
+      textContent: "",
+      offsetWidth: rect.width,
+      isConnected: true,
+      rect,
+      listeners: {},
+      style: {
+        values,
+        setProperty(name: string, value: string) { values[name] = String(value); },
+        removeProperty(name: string) { delete values[name]; },
+        getPropertyValue(name: string) { return values[name] || ""; },
+      },
+      setAttribute(name: string, value: string) { this.attrs[name] = String(value); },
+      getAttribute(name: string) { return name in this.attrs ? this.attrs[name] : null; },
+      closest(selector: string) {
+        let cur: MockEl | null = this;
+        while (cur) {
+          if (matches(cur, selector)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelector(selector: string) { return this.querySelectorAll(selector)[0] || null; },
+      querySelectorAll(selector: string) {
+        const out: MockEl[] = [];
+        const walk = (cur: MockEl) => {
+          for (const child of cur.children) {
+            if (matches(child, selector)) out.push(child);
+            walk(child);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      addEventListener(name: string, handler: () => void) {
+        (this.listeners[name] ||= []).push(handler);
+      },
+      getBoundingClientRect() { return this.rect; },
+    };
+  };
+
+  const append = (parent: MockEl, child: MockEl) => {
+    child.parentElement = parent;
+    parent.children.push(child);
+    return child;
+  };
+
+  const rafQueue: Array<() => void> = [];
+  const scope: Record<string, unknown> = {
+    window: { requestAnimationFrame: (cb: () => void) => rafQueue.push(cb) },
+    actionGroupClass: "codex-session-actions",
+    selectors: { threadTitle: ".title" },
+    syncNativeSessionActionStyle: () => {},
+    syncActionGroupsLayout: () => {},
+  };
+
+  const fnCode = [
+    extract("actionGroupFromRow"),
+    extract("nativeActionButtonsFromRow"),
+    extract("nativeActionSpanFromRow"),
+    extract("syncActionGroupLayout"),
+    extract("syncActionGroupLayouts"),
+    extract("ensureSidebarActionResizeObserver"),
+    extract("syncSessionRowLayoutOnInteraction"),
+    extract("installNativeSessionActionStyleSync"),
+    "return { nativeActionButtonsFromRow, syncActionGroupLayouts, installNativeSessionActionStyleSync };",
+  ].join("\n");
+
+  const api = new Function("scope", `with (scope) { ${fnCode} }`)(scope) as {
+    nativeActionButtonsFromRow(row: MockEl): MockEl[];
+    syncActionGroupLayouts(entries: Array<{ row: MockEl; group: MockEl }>, force?: boolean): void;
+    installNativeSessionActionStyleSync(row: MockEl): void;
+  };
+
+  // 1. 隐藏/未布局行（0 宽）：绝不写入 24px / 136px，也绝不标稳定，且清掉残留错误变量
+  const row = makeEl("div", "row", { left: 0, right: 0, width: 0, height: 0 });
+  row.style.setProperty("--codex-session-title-mask", "136px");
+  row.style.setProperty("--codex-session-title-max-width", "24px");
+  const titleLink = append(row, makeEl("a", "title", { left: 0, right: 0, width: 0, height: 0 }));
+  titleLink.textContent = "排查置顶按钮和 archive 布局异常";
+  const group = append(row, makeEl("div", "codex-session-actions", { left: 0, right: 0, width: 0, height: 0 }));
+  group.getBoundingClientRect = () => {
+    if (row.rect.width === 0) return { left: 0, right: 0, width: 0, height: 0 };
+    const rightPx = Number.parseFloat(group.style.getPropertyValue("--codex-session-actions-right") || "28");
+    const width = 44;
+    const right = row.rect.right - rightPx;
+    return { left: right - width, right, width, height: 22 };
+  };
+
+  api.syncActionGroupLayouts([{ row, group }]);
+  assert.equal(group.dataset.codexActionLayoutStable, undefined, "0 宽行不应标记稳定");
+  assert.equal(row.style.getPropertyValue("--codex-session-title-max-width"), "", "0 宽行应清除残留 24px 宽度限制");
+  assert.equal(row.style.getPropertyValue("--codex-session-title-mask"), "", "0 宽行应清除残留 136px 遮罩");
+
+  // 2. 行恢复可见后自愈：标题含「置顶 / archive」字样也不得被误判为右侧原生按钮
+  row.rect = { left: 0, right: 260, width: 260, height: 32 };
+  row.offsetWidth = 260;
+  titleLink.rect = { left: 28, right: 200, width: 172, height: 20 };
+  assert.deepEqual(api.nativeActionButtonsFromRow(row), [], "左半区宽标题链接即使含置顶/archive字样也不应被识别为原生操作按钮");
+
+  api.syncActionGroupLayouts([{ row, group }]);
+  assert.equal(group.dataset.codexActionLayoutStable, "true");
+  assert.equal(group.style.getPropertyValue("--codex-session-actions-right"), "28px");
+  assert.equal(group.dataset.codexActionLayoutNativeSpan, "0");
+  assert.equal(row.style.getPropertyValue("--codex-session-title-max-width"), "152px");
+
+  // 3. 悬停时右侧原生置顶/归档按钮动态出现（占右侧 42px）：pointerenter 下一帧应自动重测消除重叠
+  api.installNativeSessionActionStyleSync(row);
+  const pinBtn = append(row, makeEl("button", "native-pin", { left: 218, right: 238, width: 20, height: 20 }));
+  pinBtn.setAttribute("aria-label", "Pin");
+  const archiveBtn = append(row, makeEl("button", "native-archive", { left: 240, right: 260, width: 20, height: 20 }));
+  archiveBtn.setAttribute("aria-label", "Archive");
+
+  row.listeners.pointerenter?.forEach((fn) => fn());
+  while (rafQueue.length) rafQueue.shift()?.();
+
+  assert.equal(group.dataset.codexActionLayoutNativeSpan, "42");
+  assert.equal(group.style.getPropertyValue("--codex-session-actions-right"), "44px", "原生按钮出现后操作组应避让到其左侧 2px，不发生重叠");
+  assert.equal(row.style.getPropertyValue("--codex-session-title-max-width"), "136px");
 });

@@ -24,8 +24,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 #[cfg(windows)]
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ,
-    RegCloseKey, RegCreateKeyW, RegDeleteKeyW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW,
-    RegSetValueExW,
+    RRF_RT_REG_DWORD, RegCloseKey, RegCreateKeyW, RegDeleteKeyW, RegDeleteValueW, RegEnumValueW,
+    RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 #[cfg(windows)]
 use windows::Win32::System::Threading::{
@@ -43,9 +43,10 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowTextLengthW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow,
-    ShowWindow, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindowLongPtrW, GetWindowLongW,
+    GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW,
+    SetForegroundWindow, SetWindowLongW, ShowWindow, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW,
 };
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
@@ -779,10 +780,12 @@ impl VerifiedStopProcess {
             .ok_or_else(|| anyhow::anyhow!("无法读取多开进程映像"))
     }
 
+    pub fn command_line(&self) -> anyhow::Result<String> {
+        process_command_line_from_handle(self.native()).context("无法读取进程命令行")
+    }
+
     pub fn arguments(&self) -> anyhow::Result<Vec<String>> {
-        process_command_line_from_handle(self.native())
-            .and_then(|line| command_line_arguments(&line))
-            .ok_or_else(|| anyhow::anyhow!("无法读取多开进程参数"))
+        command_line_arguments(&self.command_line()?).context("无法读取多开进程参数")
     }
 
     pub fn stop_environment(&self) -> anyhow::Result<StopProcessEnvironment> {
@@ -986,6 +989,13 @@ struct RemoteUnicodeString {
 #[cfg(windows)]
 #[link(name = "ntdll")]
 unsafe extern "system" {
+    fn NtQuerySystemInformation(
+        information_class: u32,
+        information: *mut core::ffi::c_void,
+        information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+
     fn NtQueryInformationProcess(
         process_handle: HANDLE,
         information_class: u32,
@@ -1183,10 +1193,67 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+/// ProcessIdToSessionId 对其他 RDP 用户可能拒绝访问。独立读取系统进程快照，
+/// 仅供排除已确认的其他会话；不打开目标进程，也不授予任何停止权限。
+#[cfg(windows)]
+pub(crate) fn process_session_snapshot() -> anyhow::Result<std::collections::HashMap<u32, u32>> {
+    // winternl.h 的 SYSTEM_PROCESS_INFORMATION 前缀。只读取整数，不解引用映像名。
+    #[repr(C)]
+    struct ProcessHeader {
+        next: u32,
+        _threads: u32,
+        _reserved: [u8; 48],
+        _image: RemoteUnicodeString,
+        _priority: i32,
+        pid: usize,
+        _parent: usize,
+        _handles: u32,
+        session: u32,
+    }
+    const SYSTEM_PROCESS_INFORMATION: u32 = 5;
+    const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xc0000004_u32 as i32;
+    let mut size = 1024_usize * 1024;
+    loop {
+        anyhow::ensure!(size <= 64 * 1024 * 1024, "Windows 会话快照超过安全上限");
+        let mut buffer = vec![0_u64; size.div_ceil(8)];
+        let mut returned = 0;
+        let status = unsafe {
+            NtQuerySystemInformation(
+                SYSTEM_PROCESS_INFORMATION,
+                buffer.as_mut_ptr().cast(),
+                size as u32,
+                &mut returned,
+            )
+        };
+        if status == STATUS_INFO_LENGTH_MISMATCH {
+            size = (size * 2).max(returned as usize);
+            continue;
+        }
+        let mut remaining = returned as usize;
+        anyhow::ensure!(status == 0 && remaining <= size, "无法读取 Windows 会话快照");
+        let mut entries = std::collections::HashMap::new();
+        let mut cursor = buffer.as_ptr().cast::<u8>();
+        loop {
+            let header_size = std::mem::size_of::<ProcessHeader>();
+            anyhow::ensure!(remaining >= header_size, "Windows 会话快照不完整");
+            // 每个偏移都在本次返回的有效字节内，进程记录长度可变。
+            let entry = unsafe { cursor.cast::<ProcessHeader>().read_unaligned() };
+            anyhow::ensure!(
+                entries.insert(u32::try_from(entry.pid)?, entry.session).is_none(),
+                "Windows 会话快照包含重复 PID"
+            );
+            let step = entry.next as usize;
+            if step == 0 {
+                return Ok(entries);
+            }
+            anyhow::ensure!((header_size..remaining).contains(&step), "Windows 会话快照偏移无效");
+            cursor = cursor.wrapping_add(step);
+            remaining -= step;
+        }
+    }
+}
+
 /// 读取进程所属的 Windows 会话；已经退出的 PID 返回 `None`。
-///
-/// 该查询不需要打开进程句柄，停止主实例前先用它排除其他交互式会话，
-/// 避免无关用户的 `ChatGPT.exe` 因句柄权限或坏 argv 阻断当前实例。
 #[cfg(windows)]
 pub(crate) fn process_session_id(process_id: u32) -> anyhow::Result<Option<u32>> {
     anyhow::ensure!(process_id != 0, "拒绝查询无效进程 PID");
@@ -1412,7 +1479,11 @@ unsafe extern "system" {
 
 #[cfg(windows)]
 fn tcp_listener_table(family: u32) -> anyhow::Result<Vec<u8>> {
-    const OWNER_PID_LISTENER: i32 = 3;
+    tcp_owner_table(family, 3)
+}
+
+#[cfg(windows)]
+fn tcp_owner_table(family: u32, class: i32) -> anyhow::Result<Vec<u8>> {
     const INSUFFICIENT_BUFFER: u32 = 122;
     let mut size = 0_u32;
     // Vec<u32> 保持 SDK table 的 DWORD 对齐；大小变化时有限重试。
@@ -1427,7 +1498,7 @@ fn tcp_listener_table(family: u32) -> anyhow::Result<Vec<u8>> {
             words.as_mut_ptr().cast()
         };
         let result =
-            unsafe { GetExtendedTcpTable(pointer, &mut size, 0, family, OWNER_PID_LISTENER, 0) };
+            unsafe { GetExtendedTcpTable(pointer, &mut size, 0, family, class, 0) };
         match result {
             0 => {
                 let bytes = words
@@ -1448,6 +1519,70 @@ fn tcp_listener_table(family: u32) -> anyhow::Result<Vec<u8>> {
         }
     }
     anyhow::bail!("Windows TCP listener table kept changing during query")
+}
+
+/// Match both ends of this connection, not just a process name or the client port.
+#[cfg(windows)]
+fn image_connection_pid(peer: std::net::SocketAddr, local: std::net::SocketAddr) -> Option<u32> {
+    if !peer.ip().is_loopback() || peer.ip() != local.ip() {
+        return None;
+    }
+    let v6 = peer.is_ipv6();
+    let table = tcp_owner_table(if v6 { 23 } else { 2 }, 4).ok()?;
+    image_peer_from_table(&table, v6, peer.port(), local.port())
+}
+
+#[cfg(any(windows, test))]
+fn image_peer_from_table(table: &[u8], v6: bool, source: u16, destination: u16) -> Option<u32> {
+    let rows = table.get(4..)?;
+    let word = |bytes: &[u8]| u32::from_ne_bytes(bytes[..4].try_into().unwrap());
+    let len = if v6 { 56 } else { 24 };
+    let count = word(table) as usize;
+    if count > rows.len() / len { return None; }
+    let mut matches = rows.chunks_exact(len).take(count).filter_map(|row| {
+        let (src, dst, state, pid) = if v6 {
+            if row[..16] != std::net::Ipv6Addr::LOCALHOST.octets() || row[24..40] != row[..16] { return None; }
+            (20, 44, 48, 52)
+        } else {
+            if row[4..8] != [127, 0, 0, 1] || row[12..16] != row[4..8] { return None; }
+            (8, 16, 0, 20)
+        };
+        if word(&row[state..]) != 5 || u16::from_be(word(&row[src..]) as u16) != source
+            || u16::from_be(word(&row[dst..]) as u16) != destination { return None; }
+        Some(word(&row[pid..]))
+    });
+    let id = matches.next()?;
+    (id > 0 && matches.next().is_none()).then_some(id)
+}
+
+/// 本机图片请求必须来自当前已接管窗口的主进程或它的网络服务子进程。
+/// 端口相同、进程名相同均不足以确认登录用户或窗口归属。
+#[cfg(windows)]
+pub(crate) fn native_image_peer(
+    peer: std::net::SocketAddr, local: std::net::SocketAddr, port: u16, exe: &std::path::Path,
+) -> Option<(u32, u64)> {
+    if !crate::app_paths::is_windows_desktop_app_executable_name(exe.file_name()?.to_str()?) {
+        return None;
+    }
+    let dir = exe.parent()?;
+    let root = PathBuf::from(std::env::var_os("ProgramFiles")?).join("WindowsApps");
+    if !crate::app_paths::is_codex_store_package_dir(dir) || !dir.starts_with(&root) { return None; }
+    let pid = image_connection_pid(peer, local)?;
+    let listener = capture_debug_listener(port, exe).ok()??;
+    let root = VerifiedStopProcess::capture(listener.process_id, false).ok()??;
+    let caller = VerifiedStopProcess::capture(pid, false).ok()??;
+    let owner = VerifiedStopProcess::capture(std::process::id(), false).ok()??.stop_owner().ok()?;
+    if root.birth_id == 0 || root.birth_id != listener.birth_id || caller.birth_id < root.birth_id
+        || root.stop_owner().ok()? != owner || caller.stop_owner().ok()? != owner
+        || caller.image().ok()? != root.image().ok()? { return None; }
+    if pid != listener.process_id {
+        let processes = bounded_process_snapshot(32768).ok()?;
+        let child = processes.iter().find(|p| p.process_id == pid)?;
+        if child.parent_process_id != listener.process_id || !caller.arguments().ok()?.iter()
+            .any(|arg| arg == "--utility-sub-type=network.mojom.NetworkService") { return None; }
+    }
+    if !listener.is_alive().ok()? || !caller.is_alive().ok()? || image_connection_pid(peer, local)? != pid { return None; }
+    Some((listener.process_id, listener.birth_id))
 }
 
 #[cfg(windows)]
@@ -1617,6 +1752,29 @@ mod listener_owner_tests {
     }
 
     #[test]
+    fn native_image_peer_requires_one_established_loopback_pair() {
+        for v6 in [true, false] {
+            let mut bytes = table(v6, &[(42, 49160, true, 5)]);
+            let row = &mut bytes[4..];
+            let port = if v6 {
+                row[39] = 1;
+                44
+            } else {
+                row[12..16].copy_from_slice(&[127, 0, 0, 1]);
+                16
+            };
+            row[port..port+4].copy_from_slice(&(8000_u16.to_be() as u32).to_ne_bytes());
+            assert_eq!(super::image_peer_from_table(&bytes, v6, 49160, 8000), Some(42));
+            assert!(super::image_peer_from_table(&bytes, v6, 49160, 8001).is_none());
+            assert!(super::image_peer_from_table(&bytes, v6, 49161, 8000).is_none());
+            bytes[..4].copy_from_slice(&2_u32.to_ne_bytes());
+            assert!(super::image_peer_from_table(&bytes, v6, 49160, 8000).is_none());
+            bytes.extend_from_within(4..);
+            assert!(super::image_peer_from_table(&bytes, v6, 49160, 8000).is_none());
+        }
+    }
+
+    #[test]
     fn listener_owners_match_only_requested_loopback_port_for_both_address_families() {
         for ipv6 in [false, true] {
             let bytes = table(
@@ -1702,13 +1860,22 @@ pub fn activate_process_window(process_id: u32) -> bool {
     let Some(hwnd) = process_window(process_id, false) else {
         return false;
     };
+    // 枚举和显示窗口期间 HWND 可能失效或被其他进程复用。
+    let still_owned = || {
+        let mut owner = 0;
+        let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) };
+        thread != 0 && owner == process_id
+    };
+    if !still_owned() {
+        return false;
+    }
     unsafe {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         } else if !IsWindowVisible(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_SHOW);
         }
-        SetForegroundWindow(hwnd).as_bool()
+        still_owned() && SetForegroundWindow(hwnd).as_bool()
     }
 }
 
@@ -1774,7 +1941,7 @@ fn process_window(process_id: u32, visible_only: bool) -> Option<HWND> {
         process_id,
         hwnd: HWND::default(),
         visible_only,
-        score: ProcessWindowScore::None,
+        rank: (ProcessWindowScore::None, false),
     };
     unsafe {
         let _ = EnumWindows(
@@ -1794,7 +1961,7 @@ struct ActivateWindowState {
     process_id: u32,
     hwnd: HWND,
     visible_only: bool,
-    score: ProcessWindowScore,
+    rank: (ProcessWindowScore, bool),
 }
 
 #[cfg(windows)]
@@ -1824,15 +1991,34 @@ unsafe extern "system" fn find_process_window_proc(hwnd: HWND, lparam: LPARAM) -
         let class_name_length = unsafe { GetClassNameW(hwnd, &mut class_name) }.max(0) as usize;
         let class_name = String::from_utf16_lossy(&class_name[..class_name_length]);
         let score = process_window_score(title_length > 0, extended_style, &class_name);
-        if score > state.score {
+        let rank = if state.visible_only {
+            (score, true)
+        } else {
+            activation_window_rank(score, &class_name, unsafe { IsWindowVisible(hwnd) }.as_bool())
+        };
+        if rank > state.rank {
             state.hwnd = hwnd;
-            state.score = score;
+            state.rank = rank;
         }
-        if score == ProcessWindowScore::TauriWindow {
+        if rank == (ProcessWindowScore::TauriWindow, true) {
             return BOOL(0);
         }
     }
     BOOL(1)
+}
+
+// 仅用于可恢复隐藏窗口的激活路径。同分优先可见窗口，主窗已销毁时不显示 IME 或托盘窗口。
+#[cfg(windows)]
+fn activation_window_rank(
+    score: ProcessWindowScore,
+    class_name: &str,
+    visible: bool,
+) -> (ProcessWindowScore, bool) {
+    if class_name.is_empty() || is_auxiliary_window_class(class_name) {
+        (ProcessWindowScore::None, false)
+    } else {
+        (score, visible)
+    }
 }
 
 #[cfg(windows)]
@@ -1886,6 +2072,54 @@ fn with_created_current_user_key<T>(
 #[cfg(windows)]
 fn slice_as_u8(value: &[u16]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(value.as_ptr().cast::<u8>(), std::mem::size_of_val(value)) }
+}
+
+#[cfg(windows)]
+pub fn system_prefers_dark() -> Option<bool> {
+    let subkey = wide_null(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let value_name = wide_null("AppsUseLightTheme");
+    let mut apps_use_light_theme = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: subkey 与 value_name 均为以 NUL 结尾的 UTF-16 缓冲区，输出指向本地 u32。
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value_name.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut apps_use_light_theme as *mut u32).cast()),
+            Some(&mut size),
+        )
+    }
+    .ok()
+    .ok()?;
+    Some(apps_use_light_theme == 0)
+}
+
+/// 给顶层主窗口补充 `WS_CLIPCHILDREN`（#3909）：
+/// tao 默认顶层窗口带 `CS_HREDRAW | CS_VREDRAW` 但不带 `WS_CLIPCHILDREN`，最大化或缩放时
+/// 父窗口的 `WM_ERASEBKGND` 会连同子窗口区域一起重绘，与异步缩放的 WebView2 叠加造成闪白。
+/// 补充 `WS_CLIPCHILDREN` 后，父窗口仅擦除未被子窗口覆盖的新露出区域，不破坏边框与系统动画。
+#[cfg(windows)]
+pub fn ensure_window_clip_children(raw_hwnd: isize) -> bool {
+    if raw_hwnd == 0 {
+        return false;
+    }
+    let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+    // SAFETY: raw_hwnd 来自 Tauri 主窗口句柄；仅在原样式基础上补充 WS_CLIPCHILDREN。
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+        if style == 0 {
+            return false;
+        }
+        let clip_children = WS_CLIPCHILDREN.0 as i32;
+        if (style & clip_children) != 0 {
+            return true;
+        }
+        SetWindowLongW(hwnd, GWL_STYLE, style | clip_children);
+    }
+    true
 }
 
 #[cfg(windows)]
@@ -1965,6 +2199,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn activation_prefers_visible_peers_and_skips_orphaned_helper_windows() {
+        let rank = |class: &str, visible| {
+            activation_window_rank(process_window_score(true, 0, class), class, visible)
+        };
+        let none = (ProcessWindowScore::None, false);
+        let hidden = rank("Chrome_WidgetWin_1", false);
+        assert!(hidden > none);
+        assert!(rank("Chrome_WidgetWin_1", true) > hidden);
+        for class in ["", "IME", "MSCTFIME UI", "tray_icon_app", "Tao Thread Event Target"] {
+            assert_eq!(rank(class, false), none);
+            assert_eq!(rank(class, true), none);
+        }
+    }
+
+    #[test]
     fn application_window_outranks_titled_ime_and_tool_windows() {
         let ime_score = process_window_score(true, 0, "IME");
         let tool_score = process_window_score(false, WS_EX_TOOLWINDOW.0, "Tao Thread Event Target");
@@ -1976,6 +2225,13 @@ mod tests {
         assert!(app_score > ime_score);
         assert_eq!(ime_score, tool_score);
         assert_eq!(auxiliary_app_score, ProcessWindowScore::Fallback);
+    }
+
+    #[test]
+    fn system_snapshot_matches_current_process_session() {
+        let pid = std::process::id();
+        let sessions = process_session_snapshot().unwrap();
+        assert_eq!(sessions[&pid], process_session_id(pid).unwrap().unwrap());
     }
 
     /// 只能在 Windows 上跑：读自身进程命令行（走 PEB）应能看到测试二进制。

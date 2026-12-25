@@ -19,7 +19,24 @@
     row?.classList?.remove("codex-session-more-open");
     const button = menu.__codexSessionMoreGroup?.querySelector?.(`.${moreButtonClass}`);
     button?.setAttribute("aria-expanded", "false");
-    if (refocus && button?.isConnected) button.focus({ preventScroll: true });
+    if (!refocus || !button?.isConnected) return;
+    button.focus({ preventScroll: true });
+    // 原生 Esc 处理会在下一帧又把焦点移到输入框。只纠正这一次，
+    // 用户已经点击、按键、切窗或者行被重建时，不再主动切回。
+    const guard = new AbortController();
+    const cancel = () => guard.abort();
+    const capture = { capture: true, signal: guard.signal };
+    window.addEventListener("pointerdown", cancel, capture);
+    window.addEventListener("keydown", cancel, capture);
+    window.addEventListener("blur", cancel, { signal: guard.signal });
+    window.setTimeout(() => {
+      if (guard.signal.aborted) return;
+      cancel();
+      if (menu.hidden && menu.isConnected && button.isConnected
+        && document.activeElement?.matches?.('[data-codex-composer-root] .ProseMirror[contenteditable="true"]')) {
+        button.focus({ preventScroll: true });
+      }
+    }, 48);
   }
 
   function disposeSessionMoreMenu(menu) {
@@ -274,14 +291,6 @@
     tooltip.style.top = `${Math.max(8, top)}px`;
   }
 
-  function refreshActionButton(originalButton, row, onActivate) {
-    if (!originalButton.isConnected) return;
-    const replacement = originalButton.cloneNode(true);
-    installActionButtonEvents(row, replacement, onActivate);
-    originalButton.replaceWith(replacement);
-    return replacement;
-  }
-
   // 会话行图标按钮的线性图标统一画在 16 栅格上，线宽 1.05、圆角端点：与 Codex
   // 原生「置顶 / 归档」所用 light-16 图标的笔画粗细和墨迹范围一致。原生如果换成
   // 描边图标，syncNativeSessionActionStyle 会按它的 stroke-width 换算后覆盖。
@@ -391,15 +400,54 @@
       .forEach((button) => applyNativeSessionActionStyle(button));
   }
 
+  function ensureSidebarActionResizeObserver(row) {
+    if (typeof ResizeObserver !== "function") return;
+    const container = row.closest?.("nav, aside");
+    if (!container || container.__codexActionResizeObserved) return;
+    container.__codexActionResizeObserved = true;
+    let lastWidth = Math.round(container.getBoundingClientRect().width);
+    const observer = new ResizeObserver((entries) => {
+      const width = Math.round(entries[0]?.contentRect?.width ?? container.getBoundingClientRect().width);
+      if (!width || width === lastWidth) return;
+      lastWidth = width;
+      if (typeof window.__codexPlusResizeHandler === "function") {
+        window.__codexPlusResizeHandler();
+      } else {
+        syncActionGroupsLayout(true);
+      }
+    });
+    observer.observe(container);
+  }
+
+  function syncSessionRowLayoutOnInteraction(row) {
+    if (!row.isConnected) return;
+    syncNativeSessionActionStyle(row);
+    const group = actionGroupFromRow(row);
+    if (!group) return;
+    if (group.dataset.codexActionLayoutStable !== "true") {
+      syncActionGroupLayouts([{ row, group }], true);
+      return;
+    }
+    const rowRect = row.getBoundingClientRect();
+    if (rowRect.width < 48 || rowRect.height < 12) return;
+    const currentWidth = String(Math.round(rowRect.width));
+    const nativeSpan = nativeActionSpanFromRow(row, rowRect);
+    if (group.dataset.codexActionLayoutWidth !== currentWidth
+      || (nativeSpan !== null && group.dataset.codexActionLayoutNativeSpan !== String(nativeSpan))) {
+      syncActionGroupLayouts([{ row, group }], true);
+    }
+  }
+
   function installNativeSessionActionStyleSync(row) {
+    ensureSidebarActionResizeObserver(row);
     if (row.__codexNativeActionStyleSync) return;
     row.__codexNativeActionStyleSync = true;
-    // 原生置顶 / 归档按钮多数只在悬停时挂载，当帧还没渲染出来，等下一帧再读。
-    row.addEventListener("pointerenter", () => {
-      window.requestAnimationFrame(() => {
-        if (row.isConnected) syncNativeSessionActionStyle(row);
-      });
-    }, { passive: true });
+    // 原生置顶 / 归档按钮多数只在悬停或聚焦时挂载，当帧还没渲染出来，等下一帧同步外观并按需重算布局。
+    const schedule = () => {
+      window.requestAnimationFrame(() => syncSessionRowLayoutOnInteraction(row));
+    };
+    row.addEventListener("pointerenter", schedule, { passive: true });
+    row.addEventListener("focusin", schedule, { passive: true });
   }
 
   /**
@@ -471,6 +519,10 @@
       && existingMenu.__codexSessionMoreRow === row && existingMenu.__codexSessionMoreGroup === existingGroup
       && existingGroup.dataset.codexMoreMenuKey === moreMenuKey);
     if (groupReady && inlineReady && menuReady && needsMoreMenu === !!existingMoreButton) {
+      if (existingGroup.dataset.codexActionLayoutStable !== "true") {
+        if (pendingLayouts) pendingLayouts.push({ row, group: existingGroup });
+        else syncActionGroupLayout(row, existingGroup);
+      }
       return;
     }
     removeActionGroups(row);
@@ -536,9 +588,9 @@
         runCodexPlusExtensionCallback(item.scriptKey, "rowAction.onActivate", () =>
           item.onActivate(sessionRowActionContext(row, { button, event })));
       };
+      // 直接保留 onMount 见到的按钮和监听。逐个定时克隆既会丢掉拓展监听，又让每次替换都清查所有菜单。
       installActionButtonEvents(row, button, activate);
       group.appendChild(button);
-      setTimeout(() => refreshActionButton(button, row, activate), 0);
     });
     row.appendChild(group);
     // 先套上原生按钮外观再量布局，避免尺寸在测量后才变化。
