@@ -946,6 +946,8 @@ mod tests {
             );
         }
         inputs.cdp_probe_inconclusive = false;
+        assert_eq!(decide(&inputs), TakeoverDecision::Wait("session_owned"));
+        inputs.session.owned = false;
         assert!(decide(&inputs).is_takeover());
     }
 
